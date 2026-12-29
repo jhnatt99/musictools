@@ -62,30 +62,41 @@ def init_parser():
         type=str,
         help="test converting a chord"
     )
+    parser.add_argument(
+        "-n", "--nolyrics",
+        action="store_true",
+        help="do not include lyrics in output"
+    )
     return parser
 
 def chord_to_nashville(chord: str, keymap: List[str]) -> str:
-    # TODO: strip bass note and handle separately
 
-    base_chord = chord.rstrip(''.join(['m', '7', '6', 'sus', '2', '4', 'maj7', '/']))
-    try:
-        number = ""
+    def _get_number(_chord):
         for n, c in enumerate(keymap):
-            if c[0] == base_chord[0]: # Letter matches
+            if c[0] == _chord[0]: # Letter matches
                 number = str(n + 1)
-                if '#' in c and not '#' in base_chord:
+                if '#' in c and not '#' in _chord:
                     number += 'b'
-                if '#' in base_chord and not '#' in c:
+                if '#' in _chord and not '#' in c:
                     number += '#'
-                if 'b' in c and not 'b' in base_chord:
+                if 'b' in c and not 'b' in _chord:
                     number += '#'
-                if 'b' in base_chord and not 'b' in c:
+                if 'b' in _chord and not 'b' in c:
                     number += 'b'
-                break
+                return number
+        return 'None'
 
+
+    bass_note = ""
+    if '/' in chord:
+        chord, _, bass_note = chord.partition("/")
+
+    base_chord = chord.rstrip(''.join(['m', '7', '6', 'sus', '2', '4', 'maj7']))
+    try:
+        number = _get_number(base_chord)
         # No match found, this shouldn't happen (should return exception)
         if not number:
-            return('??')
+            return('?')
 
         # need to figure out how to represent this, for now just treat as major
         if 'maj7' in chord:
@@ -107,6 +118,11 @@ def chord_to_nashville(chord: str, keymap: List[str]) -> str:
 
         # TODO: diminished and augmented
 
+        # Add bass note:
+        if bass_note:
+            bass_number = f"/{_get_number(bass_note)}" or "?"
+            number += bass_number
+
         return number
     
     except ValueError:
@@ -116,7 +132,7 @@ def convert_text(input: Path, output: Path, key: str) -> str:
      
      raise NotImplementedError("Function not supported.")
 
-def convert_chordpro(input: Path, output: Path, key: str) -> str:
+def convert_chordpro(input: Path, output: Path, key: str, replace_inline: bool) -> str:
     with open(input, 'r') as infile, open(output, 'w') as outfile:
         try:
             keymap = KEYMAPS[key]
@@ -124,14 +140,29 @@ def convert_chordpro(input: Path, output: Path, key: str) -> str:
             raise ConvertError(f"Key '{key}' is not supported.")
         lines = infile.readlines()
         for line in lines:
+            newline = ""
+            replacements = []
             for match in re.finditer(r"\[(.*?)\]", line):
                 chord = match.group(1)
                 print(f"chord found at {match.span()}: {chord}")
                 nashville = chord_to_nashville(chord, keymap)
-                # TODO: replace
                 print(f"conversion: {chord} --> {nashville}")
-            outfile.write(line)
-            
+                replacements.append(f"{nashville}")
+            if replace_inline:
+                if replacements:
+                    print(f"{replacements}")
+                    repl_iter = iter(replacements)
+                    newline = re.sub(r"\[(.*?)\]", lambda match: f"[{next(repl_iter)}]", line)
+                else:
+                    newline = line
+            else:
+                if line.startswith("{"):
+                    newline = line
+                elif replacements:
+                    newline = f"{'   '.join([r for r in replacements])}\n"
+            if newline:
+                outfile.write(newline)
+
 if __name__ == "__main__":
     parser = init_parser()
 
@@ -157,7 +188,7 @@ if __name__ == "__main__":
             if args.format == 'type':
                 convert_text(args.file, args.output, args.key)
             else:
-                convert_chordpro(args.file, args.output, args.key)
+                convert_chordpro(args.file, args.output, args.key, not args.nolyrics)
         except (ConvertError, NotImplementedError, FileNotFoundError) as e:       
             print(f"Error converting file: {e}")
             sys.exit(1)
