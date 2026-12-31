@@ -57,8 +57,8 @@ def init_parser():
         type=Path,
         help="output file. Default is same as input but with .nash extension. For bulk conversions, "
              "argument is the name of the destination directory, and the files will retain the original "
-             "base name with the .nash extension. In this case the default output is the input directory"
-             "with '.nash' appended to it. "
+             "base name with _nashville appended. In this case the default output is the input directory"
+             "with '_nashville' appended to it. "
     )
     parser.add_argument(
         "-t", "--test",
@@ -75,7 +75,7 @@ def init_parser():
 def get_relative_major(base_chord: str) -> str:
     # get the third and flatten it:
     for k, v in KEYMAPS.items():
-        if v[5].lower == base_chord.lower:
+        if v[5].lower() == base_chord.lower():
             return k.lower()
     raise ConvertError("Key error - Could not determine relative major.")
 
@@ -154,7 +154,7 @@ def chord_to_nashville(chord: str, key: str) -> Tuple[str, str]:
 
         return number, key
     
-    except ValueError:
+    except (KeyError, ValueError, IndexError):
         return "??", key
 
 def convert_text(input: Path, output: Path, key: str) -> str:
@@ -211,7 +211,7 @@ if __name__ == "__main__":
             print(f"Key of {args.key.upper()} not supported")
     else:
         if not args.output:
-            args.output = args.input.with_suffix('.nash')
+            args.output = args.input.with_stem(f"{args.input.stem}_nashville")
         print(f"Converting chords in {args.input} to Nashville numbers ", end='')
         if args.key == 'auto':
             print("using the key detected automatically.")
@@ -222,29 +222,33 @@ if __name__ == "__main__":
         bulk_convert = not args.input.is_file()
         try:
             if bulk_convert:
-                # raise NotImplementedError("Bulk conversion not yet supported.")
+                # TODO: print to logfile
                 files = [p for p in args.input.iterdir() if p.is_file()]
                 args.output.mkdir(exist_ok=True)
                 for file in files:
-                    output = Path(args.output / file.stem).with_suffix('.nash')
-                    print(f"Input file: {file}. Output file: {output}")
+                    try:
+                        filename = file.with_stem(f"{file.stem}_nashville").name
+                        output = Path(args.output / filename)
+                        print(f"Input file: {file}. Output file: {output}")
+                        if args.format == 'type':
+                            convert_text(args.input, args.output, args.key)
+                        else:
+                            convert_chordpro(file, output, args.key, not args.nolyrics)
+                        print(f"File converted.")
+                    except (ConvertError, UnicodeDecodeError, NotImplementedError, FileNotFoundError, ConvertError) as e:       
+                        print(f"Error converting file: {e}")
+            else:
+                try:
                     if args.format == 'type':
                         convert_text(args.input, args.output, args.key)
                     else:
-                        convert_chordpro(file, output, args.key, not args.nolyrics)
-            else:
-                if args.format == 'type':
-                    convert_text(args.input, args.output, args.key)
-                else:
-                    convert_chordpro(args.input, args.output, args.key, not args.nolyrics)
+                        convert_chordpro(args.input, args.output, args.key, not args.nolyrics)
+                    print(f"File converted.")
+                    
+                except (NotImplementedError, FileNotFoundError, ConvertError) as e:       
+                    print(f"Error converting file: {e}")
+                    sys.exit(1)
+
         except (NotImplementedError, FileNotFoundError) as e:       
-            print(f"Error converting file: {e}")
-            error = True
-        except ConvertError as e:       
-            print(f"Error converting file: {e}")
-            error = not bulk_convert
-
-        if error:
+            print(f"Error converting file(s): {e}")
             sys.exit(1)
-
-        print(f"File converted.")
