@@ -7,7 +7,7 @@ import re
 import sys
 
 from pathlib import Path
-from typing import List
+from typing import Tuple
 
 FORMATS = ['text', 'chordpro']
 KEYS = ['auto', 'c', 'c#', 'db', 'd', 'eb', 'e', 'f', 'f#', 'gb', 'g', 'ab', 'a', 'bb', 'b']
@@ -34,9 +34,9 @@ class ConvertError(Exception):
 def init_parser():
     parser = argparse.ArgumentParser(description="crd2nash - convert chords to nashville numbers")
     parser.add_argument(
-        "file",
+        "input",
         type=Path,
-        help="file to convert"
+        help="input file or directory to convert"
     )
     parser.add_argument(
         "-f", "--format",
@@ -49,13 +49,16 @@ def init_parser():
     parser.add_argument(
         "-k", "--key",
         type=str.lower, choices=key_choices,
-        default='c',
-        help="key of song (default = c)"
+        default='auto',
+        help="key of song. Default is 'auto', which uses first chord as key."
     )
     parser.add_argument(
         "-o", "--output",
         type=Path,
-        help="output file. Default is same as input but with .nash extension."
+        help="output file. Default is same as input but with .nash extension. For bulk conversions, "
+             "argument is the name of the destination directory, and the files will retain the original "
+             "base name with the .nash extension. In this case the default output is the input directory"
+             "with '.nash' appended to it. "
     )
     parser.add_argument(
         "-t", "--test",
@@ -69,9 +72,16 @@ def init_parser():
     )
     return parser
 
-def chord_to_nashville(chord: str, keymap: List[str]) -> str:
+def get_relative_major(base_chord: str) -> str:
+    # get the third and flatten it:
+    for k, v in KEYMAPS.items():
+        if v[5].lower == base_chord.lower:
+            return k.lower()
+    raise ConvertError("Key error - Could not determine relative major.")
 
-    def _get_number(_chord):
+def chord_to_nashville(chord: str, key: str) -> Tuple[str, str]:
+
+    def _get_number(_chord, keymap):
         for n, c in enumerate(keymap):
             if c[0] == _chord[0]: # Letter matches
                 number = str(n + 1)
@@ -86,47 +96,66 @@ def chord_to_nashville(chord: str, keymap: List[str]) -> str:
                 return number
         return 'None'
 
-
     bass_note = ""
     if '/' in chord:
         chord, _, bass_note = chord.partition("/")
 
-    base_chord = chord.rstrip(''.join(['m', '7', '6', 'sus', '2', '4', 'maj7']))
+    # determine if this is a minor chord
+    minor = 'm' in chord and not 'dim' in chord and not 'maj' in chord
+
+    # strip words and non-accent symbols out
+    base_chord = chord.rstrip(
+        ''.join(['sus', 'm', 'min', 'maj', 'dim', 'aug', 'm', 'add', '7', '6', '2', '4', '11', '13', '+'])
+    )
+
+    # determine_key if auto
+    if key == 'auto':
+        if minor:
+            key = get_relative_major(base_chord)
+        else:
+            key = base_chord.lower()
     try:
-        number = _get_number(base_chord)
+        number = _get_number(base_chord, KEYMAPS[key])
         # No match found, this shouldn't happen (should return exception)
         if not number:
-            return('?')
+            return '?', key
 
         # need to figure out how to represent this, for now just treat as major
         if 'maj7' in chord:
-            return number
-            pass
+            return number, key
 
-        # Minor - do before any numbers below
-        if 'm' in chord:
+        # Minor/diminished/augmented - do before any numbers below
+        if minor:
             number += '-'
+        elif 'dim' in chord:
+            number += '*'  # todo - make a degree sign:
+        elif 'aug' in chord or '+' in chord:
+            number += '+' 
 
         # Note: this ordering is important
         for n in ['6', '7', '2', '4']:
             if n in chord:
                 number += f'({n})'  # TODO: better way to represent with ascii?
 
+        for n in ['9', '11', '13']:
+            if n in chord:              
+                if 'add' in chord:
+                    number += '&'
+                number += f'({n})'
+
         # this handles when sus only implies 4th
         if 'sus' in chord and '2' not in number and '4' not in number:
-            number += '4'
-
-        # TODO: diminished and augmented
+            number += '(4)'
 
         # Add bass note:
         if bass_note:
-            bass_number = f"/{_get_number(bass_note)}" or "?"
+            bass_number = f"/{_get_number(bass_note, KEYMAPS[key])}" or "?"
             number += bass_number
 
-        return number
+        return number, key
     
     except ValueError:
-        return("??")
+        return "??", key
 
 def convert_text(input: Path, output: Path, key: str) -> str:
      
@@ -134,18 +163,20 @@ def convert_text(input: Path, output: Path, key: str) -> str:
 
 def convert_chordpro(input: Path, output: Path, key: str, replace_inline: bool) -> str:
     with open(input, 'r') as infile, open(output, 'w') as outfile:
-        try:
-            keymap = KEYMAPS[key]
-        except KeyError:
-            raise ConvertError(f"Key '{key}' is not supported.")
+        if key != 'auto':
+            try:
+                keymap = KEYMAPS[key]
+            except KeyError:
+                raise ConvertError(f"Key '{key}' is not supported.")
         lines = infile.readlines()
+        # TODO: if auto, look in the line for '{key: }'
         for line in lines:
             newline = ""
             replacements = []
             for match in re.finditer(r"\[(.*?)\]", line):
                 chord = match.group(1)
                 print(f"chord found at {match.span()}: {chord}")
-                nashville = chord_to_nashville(chord, keymap)
+                nashville, key = chord_to_nashville(chord, key)
                 print(f"conversion: {chord} --> {nashville}")
                 replacements.append(f"{nashville}")
             if replace_inline:
@@ -170,27 +201,50 @@ if __name__ == "__main__":
 
     if args.test:
         chord = args.test
+        if args.key == 'auto':
+            print("Error: You must specify a key")
+            sys.exit(1)
         try:
-            nashville = chord_to_nashville(chord, KEYMAPS[args.key])
+            nashville = chord_to_nashville(chord, args.key)
             print(f"conversion: {chord} --> {nashville}")
         except KeyError as e:
             print(f"Key of {args.key.upper()} not supported")
     else:
         if not args.output:
-            args.output = args.file.with_suffix('.nash')
-        print(f"Converting chords in {args.file} to Nashville numbers ", end='')
+            args.output = args.input.with_suffix('.nash')
+        print(f"Converting chords in {args.input} to Nashville numbers ", end='')
         if args.key == 'auto':
             print("using the key detected automatically.")
         else:
             print(f"using the key of '{args.key.upper()}'.")
         print(f"Output will be written to {args.output}.")
+        error = False
+        bulk_convert = not args.input.is_file()
         try:
-            if args.format == 'type':
-                convert_text(args.file, args.output, args.key)
+            if bulk_convert:
+                # raise NotImplementedError("Bulk conversion not yet supported.")
+                files = [p for p in args.input.iterdir() if p.is_file()]
+                args.output.mkdir(exist_ok=True)
+                for file in files:
+                    output = Path(args.output / file.stem).with_suffix('.nash')
+                    print(f"Input file: {file}. Output file: {output}")
+                    if args.format == 'type':
+                        convert_text(args.input, args.output, args.key)
+                    else:
+                        convert_chordpro(file, output, args.key, not args.nolyrics)
             else:
-                convert_chordpro(args.file, args.output, args.key, not args.nolyrics)
-        except (ConvertError, NotImplementedError, FileNotFoundError) as e:       
+                if args.format == 'type':
+                    convert_text(args.input, args.output, args.key)
+                else:
+                    convert_chordpro(args.input, args.output, args.key, not args.nolyrics)
+        except (NotImplementedError, FileNotFoundError) as e:       
             print(f"Error converting file: {e}")
+            error = True
+        except ConvertError as e:       
+            print(f"Error converting file: {e}")
+            error = not bulk_convert
+
+        if error:
             sys.exit(1)
 
         print(f"File converted.")
