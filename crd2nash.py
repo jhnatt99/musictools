@@ -70,6 +70,11 @@ def init_parser():
         action="store_true",
         help="do not include lyrics in output"
     )
+    parser.add_argument(
+        "-d", "--debug",
+        action="store_true",
+        help="run in debug mode"
+    )
     return parser
 
 def get_relative_major(base_chord: str) -> str:
@@ -158,10 +163,9 @@ def chord_to_nashville(chord: str, key: str) -> Tuple[str, str]:
         return "??", key
 
 def convert_text(input: Path, output: Path, key: str) -> str:
-     
      raise NotImplementedError("Function not supported.")
 
-def convert_chordpro(input: Path, output: Path, key: str, replace_inline: bool) -> str:
+def convert_chordpro(input: Path, output: Path, key: str, replace_inline: bool, debug: bool) -> str:
     with open(input, 'r') as infile, open(output, 'w') as outfile:
         if key != 'auto':
             try:
@@ -169,19 +173,38 @@ def convert_chordpro(input: Path, output: Path, key: str, replace_inline: bool) 
             except KeyError:
                 raise ConvertError(f"Key '{key}' is not supported.")
         lines = infile.readlines()
-        # TODO: if auto, look in the line for '{key: }'
+
+        # Chordpro files must start with title tag
+        if not lines[0].startswith("{t"):
+            raise ConvertError("File is not a Chordpro file.")
+
+        # Process each line
         for line in lines:
+            # Check for tag and process
+            tagstr = re.search(r"\{(.+:.+)\}", line)
+            if tagstr:                
+                if debug or True:
+                    print(f"Tag Found: {tagstr.group(0)}. ", end='')
+                taglist = tagstr.group(0).split(':')
+                tag = taglist[0].rstrip()
+                value = taglist[1].lstrip()
+                if debug or True:
+                    print(f"tag = {tag}, value = {value}")
+            if key == 'auto' and tag == 'key':
+                key = value.lower()
+               
             newline = ""
             replacements = []
             for match in re.finditer(r"\[(.*?)\]", line):
                 chord = match.group(1)
-                print(f"chord found at {match.span()}: {chord}")
+                if debug:
+                    print(f"chord {chord} found at {match.span()}: ", end="")
                 nashville, key = chord_to_nashville(chord, key)
-                print(f"conversion: {chord} --> {nashville}")
+                if debug:
+                    print(f"converted to {nashville}")
                 replacements.append(f"{nashville}")
             if replace_inline:
                 if replacements:
-                    print(f"{replacements}")
                     repl_iter = iter(replacements)
                     newline = re.sub(r"\[(.*?)\]", lambda match: f"[{next(repl_iter)}]", line)
                 else:
@@ -206,7 +229,7 @@ if __name__ == "__main__":
             sys.exit(1)
         try:
             nashville = chord_to_nashville(chord, args.key)
-            print(f"conversion: {chord} --> {nashville}")
+            print(f"{chord} converted to --> {nashville}")
         except KeyError as e:
             print(f"Key of {args.key.upper()} not supported")
     else:
@@ -222,33 +245,33 @@ if __name__ == "__main__":
         bulk_convert = not args.input.is_file()
         try:
             if bulk_convert:
-                # TODO: print to logfile
                 files = [p for p in args.input.iterdir() if p.is_file()]
                 args.output.mkdir(exist_ok=True)
                 for file in files:
                     try:
                         filename = file.with_stem(f"{file.stem}_nashville").name
                         output = Path(args.output / filename)
-                        print(f"Input file: {file}. Output file: {output}")
+                        if args.debug:
+                            print(f"Input file: {file}. Output file: {output}")
                         if args.format == 'type':
                             convert_text(args.input, args.output, args.key)
                         else:
-                            convert_chordpro(file, output, args.key, not args.nolyrics)
-                        print(f"File converted.")
+                            convert_chordpro(file, output, args.key, not args.nolyrics, args.debug)
+                        print(f"{file} converted.{'\n' if args.debug else ''}")
                     except (ConvertError, UnicodeDecodeError, NotImplementedError, FileNotFoundError, ConvertError) as e:       
-                        print(f"Error converting file: {e}")
+                        print(f"Error converting {file}: {e}\n")
             else:
                 try:
                     if args.format == 'type':
                         convert_text(args.input, args.output, args.key)
                     else:
                         convert_chordpro(args.input, args.output, args.key, not args.nolyrics)
-                    print(f"File converted.")
+                    print(f"File converted.\n")
                     
                 except (NotImplementedError, FileNotFoundError, ConvertError) as e:       
-                    print(f"Error converting file: {e}")
+                    print(f"Error converting file: {e}\n")
                     sys.exit(1)
 
         except (NotImplementedError, FileNotFoundError) as e:       
-            print(f"Error converting file(s): {e}")
+            print(f"Error converting file(s): {e}\n")
             sys.exit(1)
